@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mini-agent</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #14120e; color: #ece5d8; height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 20px; border-bottom: 1px solid #2c2820; display: flex; align-items: center; gap: 10px; }
+  header .logo { color: #d4a843; font-weight: 700; font-size: 17px; }
+  header .sub { color: #8a8271; font-size: 12px; }
+  #chat { flex: 1; overflow-y: auto; padding: 20px; max-width: 860px; width: 100%; margin: 0 auto; }
+  .msg { margin-bottom: 16px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { text-align: right; }
+  .msg.user .bubble { display: inline-block; background: #2c2820; border: 1px solid #3d382c; padding: 9px 14px; border-radius: 14px 14px 4px 14px; text-align: left; }
+  .msg.agent .bubble { background: #1c1a15; border: 1px solid #2c2820; padding: 12px 16px; border-radius: 4px 14px 14px 14px; }
+  .tool-line { color: #a89a7d; font-size: 12.5px; margin: 4px 0 4px 6px; font-family: ui-monospace, Consolas, monospace; }
+  .tool-line .dot { color: #d4a843; }
+  .status-err { color: #e07a5f; font-size: 13px; margin: 6px 0; }
+  .cursor::after { content: "▍"; color: #d4a843; animation: blink 0.9s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  footer { border-top: 1px solid #2c2820; padding: 14px 20px; }
+  .input-row { max-width: 860px; margin: 0 auto; display: flex; gap: 10px; }
+  #q { flex: 1; background: #1c1a15; border: 1px solid #3d382c; border-radius: 12px; color: #ece5d8; padding: 11px 14px; font-size: 15px; outline: none; }
+  #q:focus { border-color: #d4a843; }
+  button { background: #d4a843; color: #14120e; border: none; border-radius: 12px; padding: 0 20px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #stop { background: transparent; border: 1px solid #e07a5f; color: #e07a5f; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">mini-agent</span>
+  <span class="sub">手写 harness · 逐字流式</span>
+</header>
+<div id="chat"></div>
+<footer>
+  <div class="input-row">
+    <input id="q" placeholder="问点什么，比如：调研一下 LangGraph 是什么" autocomplete="off">
+    <button id="stop">停止</button>
+    <button id="send">发送</button>
+  </div>
+</footer>
+<script>
+const chat = document.getElementById('chat');
+const input = document.getElementById('q');
+const sendBtn = document.getElementById('send');
+const stopBtn = document.getElementById('stop');
+const threadId = 'web-' + Date.now();
+let source = null;
+
+function addUser(text) {
+  const d = document.createElement('div');
+  d.className = 'msg user';
+  d.innerHTML = '<span class="bubble"></span>';
+  d.querySelector('.bubble').textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function addAgentBubble() {
+  const d = document.createElement('div');
+  d.className = 'msg agent';
+  d.innerHTML = '<div class="bubble cursor"></div>';
+  chat.appendChild(d);
+  return d.querySelector('.bubble');
+}
+
+function addToolLine(text) {
+  const d = document.createElement('div');
+  d.className = 'tool-line';
+  d.innerHTML = '<span class="dot">●</span> ';
+  d.appendChild(document.createTextNode(text));
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function setRunning(running) {
+  sendBtn.disabled = running;
+  stopBtn.style.display = running ? 'block' : 'none';
+}
+
+function ask() {
+  const question = input.value.trim();
+  if (!question || source) return;
+  input.value = '';
+  addUser(question);
+  const bubble = addAgentBubble();
+  let gotDone = false;
+  setRunning(true);
+
+  const url = '/run?question=' + encodeURIComponent(question) +
+              '&thread_id=' + encodeURIComponent(threadId);
+  source = new EventSource(url);
+
+  // 事件分型：token 追加正文，tool 单独一行，done/error 收尾
+  source.addEventListener('token', (e) => {
+    bubble.textContent += JSON.parse(e.data).content;
+    chat.scrollTop = chat.scrollHeight;
+  });
+  source.addEventListener('tool_start', (e) => {
+    const d = JSON.parse(e.data);
+    addToolLine('调用 ' + d.tool + ' ' + d.args);
+  });
+  source.addEventListener('tool_end', () => {
+    addToolLine('工具返回');
+  });
+  source.addEventListener('done', () => {
+    gotDone = true;
+    finish();
+  });
+  source.addEventListener('error', (e) => {
+    if (e.data) {
+      const d = JSON.parse(e.data);
+      showError('出错：' + d.content);
+      gotDone = true;
+      finish();
+    }
+  });
+  source.onerror = () => {
+    // 没收到 done 就断了 = 内容未完成，不冒充完成
+    if (!gotDone) showError('连接中断，内容未完成');
+    finish();
+  };
+
+  function showError(text) {
+    const d = document.createElement('div');
+    d.className = 'status-err';
+    d.textContent = text;
+    chat.appendChild(d);
+  }
+
+  function finish() {
+    bubble.classList.remove('cursor');
+    if (source) { source.close(); source = null; }
+    setRunning(false);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  stopBtn.onclick = () => {
+    // 关 EventSource 后端感知断开并取消生成
+    showError('已停止');
+    gotDone = true;
+    finish();
+  };
+}
+
+sendBtn.onclick = ask;
+input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ask(); });
+</script>
+</body>
+</html>

@@ -1,17 +1,22 @@
-"""M4：给 mini-agent 加 FastAPI + SSE 流式服务。
+"""企业级第 1 步：token 级逐字流式 + 前端页面。
 
-对照 DeerFlow：Gateway（API 服务）+ StreamBridge（事件推流）的极简版。
+M4 是节点级（一块一块），这版换 stream_mode=["messages","updates"] 双订阅：
+- messages：模型逐 token 吐字 -> token 事件，前端逐字显示
+- updates：节点跑完 -> tool/status 事件，前端单独一行显示进度
+事件分型：token / tool_start / tool_end / status / done / error
+
 运行：uvicorn server:app --port 8001
-测试：curl -N "http://localhost:8001/run?question=调研一下LangGraph&thread_id=task-3"
+打开：http://localhost:8001
 """
 
 import asyncio
 import json
+import os
 import queue
 import threading
 
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from mini_agent import graph
@@ -22,10 +27,16 @@ SYSTEM_PROMPT = (
     "你是一个调研助手（lead）。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于搜索结果，标注来源链接，不要编造搜索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
 )
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+@app.get("/")
+async def index():
+    return FileResponse(os.path.join(BASE_DIR, "index.html"))
+
 
 @app.get("/run")
-async def run(question: str, thread_id: str = "task-1"):
-    """跑一次 Agent，执行过程以 SSE 事件流实时推送。"""
+async def run(request: Request, question: str, thread_id: str = "task-1"):
     config = {"configurable": {"thread_id": thread_id}}
     inputs = {
         "messages": [
@@ -34,42 +45,68 @@ async def run(question: str, thread_id: str = "task-1"):
         ]
     }
 
-    # graph.stream 是同步迭代器，放线程里跑，事件经队列传给异步响应
-    # 对照 DeerFlow StreamBridge：生产者（图执行）和消费者（SSE 连接）解耦
     q: queue.Queue = queue.Queue()
+    cancelled = threading.Event()
 
     def producer():
         try:
-            for chunk in graph.stream(inputs, config, stream_mode="updates"):
-                # chunk 形如 {"agent": {"messages": [...]}}，节点名 -> 状态更新
-                for node_name, update in chunk.items():
-                    msgs = update.get("messages", []) if isinstance(update, dict) else []
-                    for m in msgs:
-                        event = {"node": node_name, "type": m.type}
-                        if getattr(m, "tool_calls", None):
-                            event["tool_calls"] = [c["name"] for c in m.tool_calls]
-                        if m.content:
-                            event["content"] = str(m.content)[:500]
-                        q.put(event)
-            q.put({"node": "end", "type": "done"})
+            # 双订阅：messages 给 token，updates 给节点进度
+            for mode, chunk in graph.stream(
+                inputs, config, stream_mode=["messages", "updates"]
+            ):
+                if cancelled.is_set():
+                    q.put({"type": "error", "content": "已取消"})
+                    return
+                if mode == "messages":
+                    msg_chunk, metadata = chunk
+                    # 只推 lead 的正文 token；子 Agent 的内部输出不进前端正文
+                    # metadata 里带节点名，lead 的 agent 节点才推
+                    content = getattr(msg_chunk, "content", "")
+                    if content and metadata.get("langgraph_node") == "agent":
+                        q.put({"type": "token", "content": str(content)})
+                elif mode == "updates":
+                    for node_name, update in chunk.items():
+                        msgs = update.get("messages", []) if isinstance(update, dict) else []
+                        for m in msgs:
+                            if getattr(m, "tool_calls", None):
+                                for c in m.tool_calls:
+                                    q.put({
+                                        "type": "tool_start",
+                                        "tool": c["name"],
+                                        "args": str(c.get("args", {}))[:200],
+                                    })
+                            elif m.type == "tool":
+                                q.put({
+                                    "type": "tool_end",
+                                    "content": str(m.content)[:200],
+                                })
+            q.put({"type": "done"})
         except Exception as e:
-            q.put({"node": "error", "type": "error", "content": str(e)})
+            q.put({"type": "error", "content": str(e)})
 
     threading.Thread(target=producer, daemon=True).start()
 
     async def event_stream():
         event_id = 0
-        while True:
-            try:
-                event = await asyncio.to_thread(q.get, True, 15)
-            except queue.Empty:
-                yield ": heartbeat\n\n"  # 心跳：连接活着但暂时没事件
-                continue
-            event_id += 1
-            # SSE 格式：id 行 + data 行 + 空行；id 供断线重连时 Last-Event-ID 对齐
-            yield f"id: {event_id}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-            if event["type"] in ("done", "error"):
-                break
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancelled.set()  # 前端断开/点停止，后端真停
+                    break
+                try:
+                    event = await asyncio.to_thread(q.get, True, 1)
+                except queue.Empty:
+                    continue
+                event_id += 1
+                yield (
+                    f"id: {event_id}\n"
+                    f"event: {event['type']}\n"
+                    f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                )
+                if event["type"] in ("done", "error"):
+                    break
+        finally:
+            cancelled.set()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
