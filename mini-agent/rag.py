@@ -28,6 +28,8 @@ import time
 
 import requests
 
+import auth
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KNOWLEDGE_DIR = os.path.join(BASE_DIR, "knowledge")
 VECTOR_DB_DIR = os.path.join(BASE_DIR, "vector_db")
@@ -73,9 +75,9 @@ def log_event(kind: str, payload: dict):
 
 # ---- 向量化：硅基流动 embedding 接口（OpenAI 兼容）----
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "")
+    api_key = auth.user_key("siliconflow", "SILICONFLOW_API_KEY")
     if not api_key:
-        raise RuntimeError(".env 里没有 SILICONFLOW_API_KEY，先填好再跑")
+        raise RuntimeError("没有硅基流动 Key（请在设置页填自己的 Key）")
     vectors: list[list[float]] = []
     for start in range(0, len(texts), EMBED_BATCH):
         batch = texts[start : start + EMBED_BATCH]
@@ -189,12 +191,12 @@ def chunk_document(text: str, source: str) -> list[dict]:
     return chunks
 
 
-def get_collection():
+def get_collection(name: str = COLLECTION_NAME):
     import chromadb  # 延迟导入：没装 chromadb 时报错信息更清楚
 
     client = chromadb.PersistentClient(path=VECTOR_DB_DIR)
     return client.get_or_create_collection(
-        name=COLLECTION_NAME, metadata={"hnsw:space": "cosine"}
+        name=name, metadata={"hnsw:space": "cosine"}
     )
 
 
@@ -228,7 +230,7 @@ def ingest() -> dict:
     if not all_chunks:
         raise RuntimeError("knowledge/ 里没有 .md/.txt/.pdf 文档")
     vectors = embed_texts([c["text"] for c in all_chunks])
-    collection = get_collection()
+    collection = get_collection(collection_name)
     collection.upsert(
         ids=[c["id"] for c in all_chunks],
         embeddings=vectors,
@@ -297,7 +299,7 @@ def _bm25_rank(query: str, corpus: list[dict], top_n: int) -> list[tuple[int, fl
 
 def _rerank(query: str, candidates: list[dict], top_n: int) -> list[dict] | None:
     """bge-reranker 精排：问题和候选成对打分。失败返回 None 走融合顺序兜底。"""
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "")
+    api_key = auth.user_key("siliconflow", "SILICONFLOW_API_KEY")
     if not api_key or os.environ.get("RAG_RERANK", "1") == "0":
         return None
     try:
@@ -325,15 +327,15 @@ def _rerank(query: str, candidates: list[dict], top_n: int) -> list[dict] | None
         return None
 
 
-def search(query: str, k: int = 4) -> list[dict]:
+def search(query: str, k: int = 4, collection_name: str = COLLECTION_NAME) -> list[dict]:
     """混合检索：向量 + BM25 两路粗筛，RRF 融合，reranker 精排，阈值门控。"""
     started = time.time()
-    cached = _cache_get(query, k)
+    cached = _cache_get(f'{collection_name}:{query}', k)
     if cached is not None:
         log_event("search", {"query": query, "k": k, "cache_hit": True,
                              "seconds": round(time.time() - started, 3)})
         return cached
-    collection = get_collection()
+    collection = get_collection(collection_name)
     if collection.count() == 0:
         return []
     # 全量语料（小知识库直接加载；大库时 BM25 应换专用索引）
@@ -375,7 +377,7 @@ def search(query: str, k: int = 4) -> list[dict]:
                 "seconds": round(time.time() - started, 3),
             },
         )
-        _cache_put(query, k, [])
+        _cache_put(f'{collection_name}:{query}', k, [])
         return []
 
     # 路二：BM25 关键词检索
@@ -424,7 +426,7 @@ def search(query: str, k: int = 4) -> list[dict]:
             "seconds": round(time.time() - started, 3),
         },
     )
-    _cache_put(query, k, hits)
+    _cache_put(f'{collection_name}:{query}', k, hits)
     return hits
 
 

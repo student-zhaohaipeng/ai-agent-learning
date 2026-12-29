@@ -27,13 +27,54 @@
   button { background: #d4a843; color: #14120e; border: none; border-radius: 12px; padding: 0 20px; font-size: 15px; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: 0.45; cursor: default; }
   #stop { background: transparent; border: 1px solid #e07a5f; color: #e07a5f; display: none; }
+  header .spacer { flex: 1; }
+  header button { padding: 6px 14px; font-size: 13px; }
+  #user-label { color: #8a8271; font-size: 13px; }
+  #settings { display: none; border-bottom: 1px solid #2c2820; padding: 16px 20px; background: #191712; }
+  #settings .grid { max-width: 860px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  #settings label { font-size: 12.5px; color: #a89a7d; display: flex; flex-direction: column; gap: 5px; }
+  #settings input, #settings select { background: #1c1a15; border: 1px solid #3d382c; border-radius: 9px; color: #ece5d8; padding: 8px 11px; font-size: 14px; outline: none; }
+  #settings .row { max-width: 860px; margin: 12px auto 0; display: flex; gap: 10px; align-items: center; }
+  #settings .hint { color: #8a8271; font-size: 12px; }
+  #auth-msg { color: #d4a843; font-size: 13px; }
 </style>
 </head>
 <body>
 <header>
   <span class="logo">mini-agent</span>
   <span class="sub">手写 harness · 逐字流式</span>
+  <span class="spacer"></span>
+  <span id="user-label"></span>
+  <button id="settings-btn">设置</button>
 </header>
+<div id="settings">
+  <div class="grid">
+    <label>用户名<input id="auth-username" autocomplete="username"></label>
+    <label>密码<input id="auth-password" type="password" autocomplete="current-password"></label>
+    <label>模型服务商
+      <select id="provider">
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai">OpenAI</option>
+        <option value="siliconflow">硅基流动</option>
+        <option value="moonshot">Moonshot（Kimi）</option>
+        <option value="custom">自定义（OpenAI 兼容）</option>
+      </select>
+    </label>
+    <label>模型名<input id="model" placeholder="deepseek-chat"></label>
+    <label>接口地址 base_url<input id="base-url" placeholder="https://api.deepseek.com"></label>
+    <label>模型 API Key<input id="ds-key" type="password" placeholder="用你自己的额度"></label>
+    <label>Tavily Key（联网搜索）<input id="tv-key" type="password"></label>
+    <label>硅基流动 Key（知识库向量化）<input id="sf-key" type="password"></label>
+  </div>
+  <div class="row">
+    <button id="login-btn">登录</button>
+    <button id="register-btn">注册</button>
+    <button id="logout-btn">退出</button>
+    <button id="save-btn">保存设置</button>
+    <span id="auth-msg"></span>
+  </div>
+  <div class="row"><span class="hint">Key 只存在你自己的浏览器里，请求时带给服务器用完即弃，服务器不保存。</span></div>
+</div>
 <div id="chat"></div>
 <footer>
   <div class="input-row">
@@ -48,6 +89,63 @@ const input = document.getElementById('q');
 const sendBtn = document.getElementById('send');
 const stopBtn = document.getElementById('stop');
 const threadId = 'web-' + Date.now();
+const PROVIDERS = {
+  deepseek:    { base_url: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  openai:      { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  siliconflow: { base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  moonshot:    { base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  custom:      { base_url: '', model: '' },
+};
+const $ = (id) => document.getElementById(id);
+function loadSettings() {
+  $('provider').value = localStorage.getItem('provider') || 'deepseek';
+  $('model').value = localStorage.getItem('model') || '';
+  $('base-url').value = localStorage.getItem('base_url') || '';
+  $('ds-key').value = localStorage.getItem('ds_key') || '';
+  $('tv-key').value = localStorage.getItem('tv_key') || '';
+  $('sf-key').value = localStorage.getItem('sf_key') || '';
+  const name = localStorage.getItem('username');
+  $('user-label').textContent = name ? '已登录：' + name : '未登录';
+}
+$('settings-btn').onclick = () => {
+  const s = $('settings');
+  s.style.display = s.style.display === 'block' ? 'none' : 'block';
+};
+$('provider').onchange = () => {
+  const preset = PROVIDERS[$('provider').value];
+  if (preset.base_url) $('base-url').value = preset.base_url;
+  if (preset.model) $('model').value = preset.model;
+};
+$('save-btn').onclick = () => {
+  localStorage.setItem('provider', $('provider').value);
+  localStorage.setItem('model', $('model').value.trim());
+  localStorage.setItem('base_url', $('base-url').value.trim());
+  localStorage.setItem('ds_key', $('ds-key').value.trim());
+  localStorage.setItem('tv_key', $('tv-key').value.trim());
+  localStorage.setItem('sf_key', $('sf-key').value.trim());
+  $('auth-msg').textContent = '已保存';
+};
+async function authCall(path) {
+  const resp = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: $('auth-username').value, password: $('auth-password').value }),
+  });
+  const data = await resp.json();
+  if (!resp.ok) { $('auth-msg').textContent = data.error || '失败'; return; }
+  localStorage.setItem('auth_token', data.token);
+  localStorage.setItem('username', data.username);
+  $('auth-msg').textContent = '欢迎，' + data.username;
+  loadSettings();
+}
+$('login-btn').onclick = () => authCall('/auth/login');
+$('register-btn').onclick = () => authCall('/auth/register');
+$('logout-btn').onclick = () => {
+  localStorage.removeItem('auth_token');
+  localStorage.removeItem('username');
+  loadSettings();
+};
+loadSettings();
 let source = null;
 
 function addUser(text) {
@@ -90,8 +188,13 @@ function ask() {
   let gotDone = false;
   setRunning(true);
 
-  const url = '/run?question=' + encodeURIComponent(question) +
-              '&thread_id=' + encodeURIComponent(threadId);
+  const params = new URLSearchParams({ question, thread_id: threadId });
+  const pass = (name, key) => { const v = localStorage.getItem(key); if (v) params.set(name, v); };
+  pass('token', 'mini_agent_token');
+  pass('auth_token', 'auth_token');
+  pass('ds_key', 'ds_key'); pass('tv_key', 'tv_key'); pass('sf_key', 'sf_key');
+  pass('model', 'model'); pass('base_url', 'base_url');
+  const url = '/run?' + params.toString();
   source = new EventSource(url);
 
   // 事件分型：token 追加正文，tool 单独一行，done/error 收尾
@@ -111,6 +214,10 @@ function ask() {
     finish();
   });
   source.addEventListener('error', (e) => {
+    if (!gotDone && !localStorage.getItem('mini_agent_token')) {
+      const t = prompt('需要访问令牌（MINI_AGENT_TOKEN）：');
+      if (t) { localStorage.setItem('mini_agent_token', t); }
+    }
     if (e.data) {
       const d = JSON.parse(e.data);
       showError('出错：' + d.content);

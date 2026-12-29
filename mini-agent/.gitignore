@@ -1,5 +1,6 @@
 .env
 checkpoints.db
+users.db
 vector_db/
 logs/
 outputs/

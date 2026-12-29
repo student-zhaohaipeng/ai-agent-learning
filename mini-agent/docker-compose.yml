@@ -1,0 +1,37 @@
+# 本地/服务器一键起：docker compose up -d
+# 先 cp .env.example .env 填好 Key 和令牌
+services:
+  app:
+    build: .
+    ports:
+      - "8001:8001"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://miniagent:${POSTGRES_PASSWORD:-miniagent}@db:5432/miniagent
+    volumes:
+      - vector_db:/app/vector_db
+      - logs:/app/logs
+      - outputs:/app/outputs
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: miniagent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-miniagent}
+      POSTGRES_DB: miniagent
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U miniagent"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  vector_db:
+  logs:
+  outputs:
+  pgdata:

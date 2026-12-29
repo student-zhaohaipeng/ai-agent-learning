@@ -6,3 +6,5 @@ uvicorn
 requests
 chromadb
 pypdf
+langgraph-checkpoint-postgres
+psycopg[binary,pool]

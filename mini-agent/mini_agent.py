@@ -31,6 +31,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+import auth
 import trace
 
 
@@ -62,9 +63,9 @@ import requests
 def web_search(query: str) -> str:
     """搜索网络获取最新信息。需要查资料时调用。"""
     print(f"  [工具] web_search 被调用，关键词：{query}")
-    api_key = os.environ.get("TAVILY_API_KEY", "")
+    api_key = auth.user_key("tavily", "TAVILY_API_KEY")
     if not api_key:
-        return "搜索失败：.env 里没有 TAVILY_API_KEY"
+        return "搜索失败：没有 Tavily Key（请在设置页填自己的 Key）"
     resp = requests.post(
         "https://api.tavily.com/search",
         json={
@@ -89,7 +90,8 @@ def search_knowledge(query: str) -> str:
     print(f"  [工具] search_knowledge 被调用，关键词：{query}")
     import rag  # 延迟导入：没建知识库时不影响其他工具
 
-    return rag.format_hits(rag.search(query, k=4))
+    collection = auth.knowledge_collection(auth.current_user_id.get())
+    return rag.format_hits(rag.search(query, k=4, collection_name=collection))
 
 
 @tool
@@ -108,23 +110,24 @@ def write_report(filename: str, content: str) -> str:
 
 # ---- 模型：DeepSeek 走 OpenAI 兼容接口 ----
 def make_model(tools):
+    """任意 OpenAI 兼容服务商：用户在设置页选服务商/模型，Key 用自己的。"""
+    keys = auth.current_user_keys.get()
     return ChatOpenAI(
-        model="deepseek-chat",
-        base_url="https://api.deepseek.com",
-        api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
+        model=keys.get("model") or os.environ.get("MODEL_NAME", "deepseek-chat"),
+        base_url=keys.get("base_url") or os.environ.get("MODEL_BASE_URL", "https://api.deepseek.com"),
+        api_key=auth.user_key("deepseek", "DEEPSEEK_API_KEY"),
     ).bind_tools(tools)  # 把工具说明书绑给模型，模型才知道能调什么
 
 
 # ---- 组装一个 Agent 图（lead 和子 Agent 共用，工具列表不同）----
 # 对照 DeerFlow：make_lead_agent 现拼，子 Agent 工具更窄
 def build_agent_graph(tools, label, checkpointer=None):
-    model = make_model(tools)
     tools_by_name = {t.name: t for t in tools}
 
     def agent_node(state: State) -> dict:
         print(f"[节点 agent:{label}] 调用模型...")
         with trace.span("model", label) as record:
-            response = model.invoke(state["messages"])
+            response = make_model(tools).invoke(state["messages"])
             usage = getattr(response, "usage_metadata", None) or {}
             record["tokens"] = usage.get("total_tokens", 0)
             record["tool_calls"] = [c["name"] for c in (response.tool_calls or [])]
@@ -198,13 +201,29 @@ def task(description: str) -> str:
 # ---- M2：checkpoint 存进 SQLite 文件，进程关了存档还在 ----
 # 对照 DeerFlow：它存数据库，我们存本地文件，原理一样；
 # 上线部署时换 PostgreSQL/MySQL（已记录）
-import sqlite3
+def make_checkpointer():
+    """本地 SQLite，上线设 DATABASE_URL 自动切 PostgreSQL（用户 2026-12-27 定）。"""
+    load_env()
+    database_url = os.environ.get("DATABASE_URL", "")
+    if database_url:
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from psycopg_pool import ConnectionPool
 
-from langgraph.checkpoint.sqlite import SqliteSaver
+        pool = ConnectionPool(database_url, kwargs={"autocommit": True})
+        saver = PostgresSaver(pool)
+        saver.setup()  # 首次建表，重复调用无副作用
+        print("[checkpoint] PostgreSQL")
+        return saver
+    import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.db")
-_conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-checkpointer = SqliteSaver(_conn)
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.db")
+    print("[checkpoint] SQLite（本地）")
+    return SqliteSaver(sqlite3.connect(db_path, check_same_thread=False))
+
+
+checkpointer = make_checkpointer()
 
 SYSTEM_PROMPT = "你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息和通用技术概念用 web_search，不要为这类问题查内部知识库；只有问题明确涉及公司、内部文档、产品手册时才用 search_knowledge。同一轮不要重复调用同一工具查同一件事。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
 

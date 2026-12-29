@@ -10,15 +10,17 @@ M4 是节点级（一块一块），这版换 stream_mode=["messages","updates"]
 """
 
 import asyncio
+import hmac
 import json
 import os
 import queue
 import threading
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 
+import auth
 import trace
 from mini_agent import graph
 
@@ -31,13 +33,48 @@ SYSTEM_PROMPT = (
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+@app.post("/auth/register")
+async def register(request: Request):
+    body = await request.json()
+    try:
+        return auth.register(body.get("username", ""), body.get("password", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/auth/login")
+async def login(request: Request):
+    body = await request.json()
+    try:
+        return auth.login(body.get("username", ""), body.get("password", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=401)
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(BASE_DIR, "index.html"))
 
 
+def _authorized(request: Request) -> bool:
+    """设了 MINI_AGENT_TOKEN 才鉴权；EventSource 不能带请求头，支持 ?token= 传参。"""
+    expected = os.environ.get("MINI_AGENT_TOKEN", "")
+    if not expected:
+        return True
+    given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    given = given or request.query_params.get("token", "")
+    return hmac.compare_digest(given, expected)
+
+
 @app.get("/run")
 async def run(request: Request, question: str, thread_id: str = "task-1"):
+    if not _authorized(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    user_id = auth.verify_token(request.query_params.get("auth_token", ""))
+    if os.environ.get("MINI_AGENT_REQUIRE_LOGIN") == "1" and not user_id:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    if user_id:
+        thread_id = f"user-{user_id}-{thread_id}"  # 会话按用户隔离
     config = {"configurable": {"thread_id": thread_id}}
     inputs = {
         "messages": [
@@ -49,7 +86,17 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
     q: queue.Queue = queue.Queue()
     cancelled = threading.Event()
 
+    user_keys = {
+        "deepseek": request.query_params.get("ds_key", ""),
+        "tavily": request.query_params.get("tv_key", ""),
+        "siliconflow": request.query_params.get("sf_key", ""),
+        "model": request.query_params.get("model", ""),
+        "base_url": request.query_params.get("base_url", ""),
+    }
+
     def producer():
+        auth.current_user_id.set(user_id)
+        auth.current_user_keys.set({k: v for k, v in user_keys.items() if v})
         with trace.start_trace(question, thread_id):
             _produce()
 
