@@ -15,6 +15,8 @@ import json
 import os
 import queue
 import threading
+import time
+from collections import defaultdict, deque
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -27,6 +29,37 @@ import trace
 from mini_agent import graph
 
 app = FastAPI()
+
+# 限流：滑动窗口，按用户（未登录按 IP）。单机内存版，多副本上线换 Redis，接口不变。
+RATE_LIMITS = {"/run": (20, 60), "/upload": (10, 60), "/auth/login": (10, 60), "/auth/register": (5, 60)}
+_rate_hits: dict[str, deque] = defaultdict(deque)
+_rate_lock = threading.Lock()
+
+
+def _rate_limited(key: str, limit: int, window: int) -> bool:
+    now = time.time()
+    with _rate_lock:
+        hits = _rate_hits[key]
+        while hits and hits[0] <= now - window:
+            hits.popleft()
+        if len(hits) >= limit:
+            return True
+        hits.append(now)
+        return False
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    rule = RATE_LIMITS.get(request.url.path)
+    if rule:
+        limit, window = rule
+        uid = auth.verify_token(request.query_params.get("auth_token", ""))
+        who = f"user-{uid}" if uid else f"ip-{request.client.host if request.client else '?'}"
+        if _rate_limited(f"{request.url.path}:{who}", limit, window):
+            return JSONResponse(
+                {"error": "请求太频繁，请稍后再试"}, status_code=429
+            )
+    return await call_next(request)
 
 SYSTEM_PROMPT = (
     "你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息和通用技术概念用 web_search，不要为这类问题查内部知识库；只有问题明确涉及公司、内部文档、产品手册时才用 search_knowledge。同一轮不要重复调用同一工具查同一件事。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
