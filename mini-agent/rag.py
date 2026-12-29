@@ -18,11 +18,12 @@
 """
 
 import hashlib
-import math
-import re
 import json
+import math
 import os
+import re
 import sys
+import threading
 import time
 
 import requests
@@ -41,6 +42,7 @@ SCORE_THRESHOLD = float(os.environ.get("RAG_SCORE_THRESHOLD", "0.55"))
 CANDIDATE_K = 10  # 粗筛候选数，融合+重排后截到 k
 RERANK_MODEL = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 RERANK_THRESHOLD = float(os.environ.get("RAG_RERANK_THRESHOLD", "0.1"))
+CACHE_TTL = float(os.environ.get("RAG_CACHE_TTL", "3600"))  # 检索缓存秒数，0=关闭
 CHUNK_SIZE = 500
 CHUNK_OVERLAP = 80
 EMBED_BATCH = 32
@@ -103,6 +105,36 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
 
 
 # ---- 切块：先按标题分节，再按段落打包，超长段落硬切并保留重叠 ----
+# 检索缓存：相同问题直接返回上次结果，跳过 embedding/向量查询/重排
+# 企业里换 Redis 做跨进程共享；本地学习用内存字典，原理一样
+_search_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cache_get(query: str, k: int) -> list[dict] | None:
+    if CACHE_TTL <= 0:
+        return None
+    key = (query.strip(), k)
+    with _cache_lock:
+        entry = _search_cache.get(key)
+        if entry and time.time() - entry[0] < CACHE_TTL:
+            return [dict(h) for h in entry[1]]
+        _search_cache.pop(key, None)
+    return None
+
+
+def _cache_put(query: str, k: int, hits: list[dict]) -> None:
+    if CACHE_TTL <= 0:
+        return
+    with _cache_lock:
+        _search_cache[(query.strip(), k)] = (time.time(), [dict(h) for h in hits])
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _search_cache.clear()
+
+
 def chunk_document(text: str, source: str) -> list[dict]:
     sections: list[tuple[str, str]] = []  # (标题, 正文)
     heading, buf = "", []
@@ -218,6 +250,7 @@ def ingest() -> dict:
         "collection_count": collection.count(),
         "seconds": round(time.time() - started, 2),
     }
+    clear_cache()  # 文档变了，旧检索结果作废
     log_event("ingest", summary)
     return summary
 
@@ -295,6 +328,11 @@ def _rerank(query: str, candidates: list[dict], top_n: int) -> list[dict] | None
 def search(query: str, k: int = 4) -> list[dict]:
     """混合检索：向量 + BM25 两路粗筛，RRF 融合，reranker 精排，阈值门控。"""
     started = time.time()
+    cached = _cache_get(query, k)
+    if cached is not None:
+        log_event("search", {"query": query, "k": k, "cache_hit": True,
+                             "seconds": round(time.time() - started, 3)})
+        return cached
     collection = get_collection()
     if collection.count() == 0:
         return []
@@ -337,6 +375,7 @@ def search(query: str, k: int = 4) -> list[dict]:
                 "seconds": round(time.time() - started, 3),
             },
         )
+        _cache_put(query, k, [])
         return []
 
     # 路二：BM25 关键词检索
@@ -385,6 +424,7 @@ def search(query: str, k: int = 4) -> list[dict]:
             "seconds": round(time.time() - started, 3),
         },
     )
+    _cache_put(query, k, hits)
     return hits
 
 

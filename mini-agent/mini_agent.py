@@ -19,8 +19,10 @@ M2 新增：每步 State 快照存进 checkpoints.db，进程重启后
     python mini_agent.py "调研一下 LangGraph 是什么"
 """
 
+import contextvars
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -28,6 +30,8 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+
+import trace
 
 
 # ---- 读 .env 里的 Key（不引入额外库，手动解析一行）----
@@ -119,7 +123,11 @@ def build_agent_graph(tools, label, checkpointer=None):
 
     def agent_node(state: State) -> dict:
         print(f"[节点 agent:{label}] 调用模型...")
-        response = model.invoke(state["messages"])
+        with trace.span("model", label) as record:
+            response = model.invoke(state["messages"])
+            usage = getattr(response, "usage_metadata", None) or {}
+            record["tokens"] = usage.get("total_tokens", 0)
+            record["tool_calls"] = [c["name"] for c in (response.tool_calls or [])]
         if response.tool_calls:
             print(f"  [{label}] 模型决定调工具：{[c['name'] for c in response.tool_calls]}")
         else:
@@ -128,14 +136,27 @@ def build_agent_graph(tools, label, checkpointer=None):
 
     def tools_node(state: State) -> dict:
         last = state["messages"][-1]
-        results = []
-        for call in last.tool_calls:
+
+        def run_one(call):
             tool_fn = tools_by_name[call["name"]]
-            try:
-                output = tool_fn.invoke(call["args"])
-            except Exception as e:  # 工具失败不崩流程，错误回填给模型改道
-                output = f"工具执行失败：{e}"
-            results.append(ToolMessage(content=str(output), tool_call_id=call["id"]))
+            with trace.span("tool", call["name"], str(call["args"])):
+                try:
+                    output = tool_fn.invoke(call["args"])
+                except Exception as e:  # 工具失败不崩流程，错误回填给模型改道
+                    output = f"工具执行失败：{e}"
+            return ToolMessage(content=str(output), tool_call_id=call["id"])
+
+        # 多个工具调用并行执行（子 Agent 委派也在这里并行，解决串行慢）
+        # copy_context 让 trace 上下文跟进子线程
+        if len(last.tool_calls) > 1:
+            with ThreadPoolExecutor(max_workers=len(last.tool_calls)) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, run_one, call)
+                    for call in last.tool_calls
+                ]
+                results = [f.result() for f in futures]
+        else:
+            results = [run_one(call) for call in last.tool_calls]
         return {"messages": results}
 
     def route_after_agent(state: State) -> str:
@@ -185,6 +206,8 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.
 _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 checkpointer = SqliteSaver(_conn)
 
+SYSTEM_PROMPT = "你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息和通用技术概念用 web_search，不要为这类问题查内部知识库；只有问题明确涉及公司、内部文档、产品手册时才用 search_knowledge。同一轮不要重复调用同一工具查同一件事。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
+
 # lead 的工具 = 搜索 + 委派；子 Agent 的工具只有搜索
 graph = build_agent_graph([web_search, search_knowledge, task, write_report], label="lead", checkpointer=checkpointer)
 
@@ -199,15 +222,16 @@ if __name__ == "__main__":
     print(f"thread_id={thread_id}，已有 checkpoint 存档 {len(history)} 份")
     print(f"问题：{question}\n")
 
-    result = graph.invoke(
-        {
-            "messages": [
-                SystemMessage(content="你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息用 web_search。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"),
-                HumanMessage(content=question),
-            ]
-        },
-        config,
-    )
+    with trace.start_trace(question, thread_id):
+        result = graph.invoke(
+            {
+                "messages": [
+                    SystemMessage(content=SYSTEM_PROMPT),
+                    HumanMessage(content=question),
+                ]
+            },
+            config,
+        )
     print("\n=== 最终回答 ===")
     print(result["messages"][-1].content)
 
