@@ -246,6 +246,30 @@ async def upload(request: Request, file: UploadFile = File(...)):
     return {"ok": True, **result}
 
 
+@app.get("/documents")
+async def list_documents(request: Request):
+    uid = _user_id(request)
+    if not uid:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    docs = await asyncio.to_thread(rag.list_documents, auth.knowledge_collection(uid))
+    return {"documents": docs}
+
+
+@app.delete("/documents")
+async def delete_document(request: Request, file: str):
+    uid = _user_id(request)
+    if not uid:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    result = await asyncio.to_thread(
+        rag.delete_document, os.path.basename(file), auth.knowledge_collection(uid)
+    )
+    # 上传的原文件一并删，示例文档不在 uploads 里不受影响
+    path = os.path.join(BASE_DIR, "uploads", f"user-{uid}", os.path.basename(file))
+    if os.path.isfile(path):
+        os.remove(path)
+    return {"ok": True, **result}
+
+
 @app.get("/health")
 async def health():
     return {"ok": True}

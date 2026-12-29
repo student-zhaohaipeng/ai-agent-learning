@@ -277,6 +277,29 @@ def ingest_file(path: str, source: str, collection_name: str = COLLECTION_NAME) 
     return summary
 
 
+def list_documents(collection_name: str = COLLECTION_NAME) -> list[dict]:
+    """按 source 聚合出文档列表（文件名 + 块数）。"""
+    collection = get_collection(collection_name)
+    got = collection.get(include=["metadatas"])
+    counts: dict[str, int] = {}
+    for meta in got.get("metadatas") or []:
+        source = (meta or {}).get("source", "未知")
+        counts[source] = counts.get(source, 0) + 1
+    return [{"file": f, "chunks": c} for f, c in sorted(counts.items())]
+
+
+def delete_document(source: str, collection_name: str = COLLECTION_NAME) -> dict:
+    """删文档：向量按 source 元数据整批删，清检索缓存。"""
+    collection = get_collection(collection_name)
+    before = collection.count()
+    collection.delete(where={"source": source})
+    clear_cache()
+    summary = {"file": source, "deleted_chunks": before - collection.count(),
+               "collection_count": collection.count()}
+    log_event("delete_document", summary)
+    return summary
+
+
 def _tokenize(text: str) -> list[str]:
     """BM25 分词：英文按词，中文按字二元组（不引分词库的常用做法）。"""
     text = text.lower()

@@ -89,6 +89,8 @@
 <aside id="sidebar">
   <button id="new-session">+ 新会话</button>
   <div id="session-list"></div>
+  <div style="border-top:1px solid #2c2820;margin-top:10px;padding-top:10px;color:#8a8271;font-size:12.5px">我的知识库</div>
+  <div id="doc-list"></div>
 </aside>
 <div id="chat-wrap">
 <div id="chat"></div>
@@ -366,10 +368,37 @@ $('upload-file').onchange = async () => {
   const resp = await fetch('/upload?' + params.toString(), { method: 'POST', body: form });
   const data = await resp.json();
   addToolLine(resp.ok ? ('已入库 ' + data.file + '，' + data.chunks + ' 块，可以提问了') : ('入库失败：' + (data.error || resp.status)));
+  loadDocuments();
   $('upload-file').value = '';
 };
 
+async function loadDocuments() {
+  const token = localStorage.getItem('auth_token');
+  const list = $('doc-list');
+  if (!token) { list.innerHTML = ''; return; }
+  const resp = await fetch('/documents?auth_token=' + encodeURIComponent(token));
+  if (!resp.ok) return;
+  const data = await resp.json();
+  list.innerHTML = data.documents.length ? '' : '<div class="session-item">暂无文档</div>';
+  for (const d of data.documents) {
+    const el = document.createElement('div');
+    el.className = 'session-item';
+    const name = document.createElement('span');
+    name.textContent = d.file + '（' + d.chunks + '块）';
+    name.style.overflow = 'hidden'; name.style.textOverflow = 'ellipsis'; name.style.whiteSpace = 'nowrap';
+    const del = document.createElement('span');
+    del.className = 'del'; del.textContent = '×';
+    del.onclick = async () => {
+      await fetch('/documents?file=' + encodeURIComponent(d.file) + '&auth_token=' + encodeURIComponent(token), { method: 'DELETE' });
+      loadDocuments();
+    };
+    el.appendChild(name); el.appendChild(del);
+    list.appendChild(el);
+  }
+}
+
 loadSessions();
+loadDocuments();
 if (sessionId) openSession(sessionId);
 
 sendBtn.onclick = ask;
