@@ -80,6 +80,15 @@ def web_search(query: str) -> str:
 
 
 @tool
+def search_knowledge(query: str) -> str:
+    """搜索内部知识库文档（公司制度、产品手册等）。问内部文档里的问题时调用，回答时标注来源文件。"""
+    print(f"  [工具] search_knowledge 被调用，关键词：{query}")
+    import rag  # 延迟导入：没建知识库时不影响其他工具
+
+    return rag.format_hits(rag.search(query, k=4))
+
+
+@tool
 def write_report(filename: str, content: str) -> str:
     """把最终报告写入 outputs 文件夹。调研完成后调用。"""
     print(f"  [工具] write_report 被调用，文件：{filename}")
@@ -177,7 +186,7 @@ _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 checkpointer = SqliteSaver(_conn)
 
 # lead 的工具 = 搜索 + 委派；子 Agent 的工具只有搜索
-graph = build_agent_graph([web_search, task, write_report], label="lead", checkpointer=checkpointer)
+graph = build_agent_graph([web_search, search_knowledge, task, write_report], label="lead", checkpointer=checkpointer)
 
 
 if __name__ == "__main__":
@@ -193,7 +202,7 @@ if __name__ == "__main__":
     result = graph.invoke(
         {
             "messages": [
-                SystemMessage(content="你是一个调研助手（lead）。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于搜索结果，标注来源链接，不要编造搜索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"),
+                SystemMessage(content="你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息用 web_search。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"),
                 HumanMessage(content=question),
             ]
         },

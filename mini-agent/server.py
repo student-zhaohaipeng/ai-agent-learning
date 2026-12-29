@@ -24,7 +24,7 @@ from mini_agent import graph
 app = FastAPI()
 
 SYSTEM_PROMPT = (
-    "你是一个调研助手（lead）。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于搜索结果，标注来源链接，不要编造搜索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
+    "你是一个调研助手（lead）。内部文档、公司制度、产品手册类问题先用 search_knowledge 查知识库，回答标注来源文件，知识库没有就明确说没有、不要编造；最新外部信息用 web_search。任务能拆成独立子块时，用 task 工具委派子 Agent 分别调研，再汇总子 Agent 的摘要回答；简单问题直接搜索回答。回答必须基于检索结果，标注来源，不要编造检索结果里没有的数据。调研类任务完成后，用 write_report 把报告存成 Markdown 文件。用中文简洁回答。"
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

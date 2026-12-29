@@ -1,0 +1,6 @@
+.env
+checkpoints.db
+vector_db/
+logs/
+outputs/
+__pycache__/

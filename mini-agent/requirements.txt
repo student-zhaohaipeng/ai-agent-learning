@@ -1,0 +1,8 @@
+langgraph
+langchain-openai
+langgraph-checkpoint-sqlite
+fastapi
+uvicorn
+requests
+chromadb
+pypdf

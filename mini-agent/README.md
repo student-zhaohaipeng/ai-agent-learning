@@ -62,6 +62,26 @@ uvicorn server:app --port 8001
 curl.exe -N -G "http://localhost:8001/run" --data-urlencode "question=调研一下LangGraph" --data-urlencode "thread_id=task-3"
 ```
 
+## RAG 知识库（企业级第 2 步）
+
+标准链路：`knowledge/` 文档（md/txt/pdf，PDF 按页标出处）-> 切块（500 字/重叠 80）
+-> 硅基流动 BAAI/bge-m3 向量化（1024 维）-> ChromaDB 向量库（`vector_db/`，余弦相似度）
+-> 混合检索（向量 + BM25 关键词，RRF 融合）-> bge-reranker-v2-m3 精排
+-> 相似度阈值门控（最高分 < 0.55 判定知识库没有，`RAG_SCORE_THRESHOLD` 可调）
+-> `search_knowledge` 工具检索，回答带来源文件。
+
+```bash
+pip install chromadb
+# .env 里加一行：SILICONFLOW_API_KEY=你的key
+python rag.py ingest             # 建/更新知识库（upsert，不重复入库）
+python rag.py search "怎么请假"   # 试检索
+python eval_rag.py               # 评测检索：Recall@k / Precision@k / MRR / Hit@1
+python eval_rag.py --with-answer # 全评测：+ 准确率 / 忠实度 / 幻觉率 / 不可答正确率
+```
+
+评测集在 `eval_dataset.json`（12 题，含 2 题文档里没有的，测它会不会编造）。
+日志在 `logs/`：ingest/search 明细 JSONL + 评测汇总 JSON。日志不记 Key。
+
 ## 已知差距（企业级阶段补）
 
 - 子 Agent 串行执行，DeerFlow 是并行的（tools 节点需线程池改造）
