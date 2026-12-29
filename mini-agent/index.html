@@ -10,6 +10,16 @@
   header { padding: 14px 20px; border-bottom: 1px solid #2c2820; display: flex; align-items: center; gap: 10px; }
   header .logo { color: #d4a843; font-weight: 700; font-size: 17px; }
   header .sub { color: #8a8271; font-size: 12px; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #sidebar { width: 230px; border-right: 1px solid #2c2820; padding: 14px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  #sidebar button { padding: 8px 12px; font-size: 13.5px; text-align: left; }
+  #new-session { text-align: center !important; }
+  .session-item { padding: 8px 10px; border-radius: 9px; cursor: pointer; font-size: 13.5px; color: #c9c0ab; display: flex; justify-content: space-between; gap: 6px; }
+  .session-item:hover { background: #1c1a15; }
+  .session-item.active { background: #2c2820; color: #ece5d8; }
+  .session-item .del { color: #8a8271; }
+  .session-item .del:hover { color: #e07a5f; }
+  #chat-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #chat { flex: 1; overflow-y: auto; padding: 20px; max-width: 860px; width: 100%; margin: 0 auto; }
   .msg { margin-bottom: 16px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
   .msg.user { text-align: right; }
@@ -75,20 +85,31 @@
   </div>
   <div class="row"><span class="hint">Key 只存在你自己的浏览器里，请求时带给服务器用完即弃，服务器不保存。</span></div>
 </div>
+<div id="main">
+<aside id="sidebar">
+  <button id="new-session">+ 新会话</button>
+  <div id="session-list"></div>
+</aside>
+<div id="chat-wrap">
 <div id="chat"></div>
 <footer>
   <div class="input-row">
     <input id="q" placeholder="问点什么，比如：调研一下 LangGraph 是什么" autocomplete="off">
     <button id="stop">停止</button>
+    <button id="upload-btn" title="上传文档到我的知识库">上传文档</button>
+    <input type="file" id="upload-file" accept=".md,.txt,.pdf" style="display:none">
     <button id="send">发送</button>
   </div>
 </footer>
+</div>
+</div>
 <script>
 const chat = document.getElementById('chat');
 const input = document.getElementById('q');
 const sendBtn = document.getElementById('send');
 const stopBtn = document.getElementById('stop');
-const threadId = 'web-' + Date.now();
+let threadId = 'web-' + Date.now();
+let sessionId = localStorage.getItem('session_id') || '';
 const PROVIDERS = {
   deepseek:    { base_url: 'https://api.deepseek.com', model: 'deepseek-chat',
                  models: ['deepseek-chat', 'deepseek-reasoner'] },
@@ -145,6 +166,7 @@ async function authCall(path) {
   localStorage.setItem('auth_token', data.token);
   localStorage.setItem('username', data.username);
   $('auth-msg').textContent = '欢迎，' + data.username;
+  loadSessions();
   loadSettings();
 fillModelOptions();
 }
@@ -204,6 +226,7 @@ function ask() {
   pass('auth_token', 'auth_token');
   pass('ds_key', 'ds_key'); pass('tv_key', 'tv_key'); pass('sf_key', 'sf_key');
   pass('model', 'model'); pass('base_url', 'base_url');
+  if (sessionId) params.set('session_id', sessionId);
   const url = '/run?' + params.toString();
   source = new EventSource(url);
 
@@ -250,6 +273,7 @@ function ask() {
 
   function finish() {
     bubble.classList.remove('cursor');
+    loadSessions();
     if (source) { source.close(); source = null; }
     setRunning(false);
     chat.scrollTop = chat.scrollHeight;
@@ -262,6 +286,91 @@ function ask() {
     finish();
   };
 }
+
+// ---- 会话列表与历史 ----
+async function loadSessions() {
+  const token = localStorage.getItem('auth_token');
+  const list = $('session-list');
+  if (!token) { list.innerHTML = '<div class="session-item">登录后显示会话</div>'; return; }
+  const resp = await fetch('/sessions?auth_token=' + encodeURIComponent(token));
+  if (!resp.ok) return;
+  const data = await resp.json();
+  list.innerHTML = '';
+  for (const s of data.sessions) {
+    const d = document.createElement('div');
+    d.className = 'session-item' + (s.id === sessionId ? ' active' : '');
+    const title = document.createElement('span');
+    title.textContent = s.title;
+    title.style.overflow = 'hidden'; title.style.textOverflow = 'ellipsis'; title.style.whiteSpace = 'nowrap';
+    const del = document.createElement('span');
+    del.className = 'del'; del.textContent = '×';
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch('/sessions/' + s.id + '?auth_token=' + encodeURIComponent(token), { method: 'DELETE' });
+      if (s.id === sessionId) newSession(false);
+      loadSessions();
+    };
+    d.appendChild(title); d.appendChild(del);
+    d.onclick = () => openSession(s.id);
+    list.appendChild(d);
+  }
+}
+async function openSession(id) {
+  const token = localStorage.getItem('auth_token');
+  const resp = await fetch('/sessions/' + id + '/messages?auth_token=' + encodeURIComponent(token));
+  if (!resp.ok) return;
+  const data = await resp.json();
+  sessionId = id;
+  localStorage.setItem('session_id', id);
+  threadId = 'session-' + id;  // checkpoint 也按会话隔离，模型记得上下文
+  chat.innerHTML = '';
+  for (const m of data.messages) {
+    if (m.role === 'user') addUser(m.content);
+    else { const b = addAgentBubble(); b.textContent = m.content; b.classList.remove('cursor'); }
+  }
+  loadSessions();
+}
+async function newSession(create = true) {
+  chat.innerHTML = '';
+  const token = localStorage.getItem('auth_token');
+  if (create && token) {
+    const resp = await fetch('/sessions?auth_token=' + encodeURIComponent(token), { method: 'POST' });
+    if (resp.ok) {
+      const s = await resp.json();
+      sessionId = s.id;
+      localStorage.setItem('session_id', s.id);
+      threadId = 'session-' + s.id;
+      loadSessions();
+      return;
+    }
+  }
+  sessionId = '';
+  localStorage.removeItem('session_id');
+  threadId = 'web-' + Date.now();
+}
+$('new-session').onclick = () => newSession(true);
+
+// ---- 文件上传入库 ----
+$('upload-btn').onclick = () => $('upload-file').click();
+$('upload-file').onchange = async () => {
+  const f = $('upload-file').files[0];
+  if (!f) return;
+  const token = localStorage.getItem('auth_token');
+  if (!token) { addToolLine('请先登录再上传'); return; }
+  addToolLine('正在入库 ' + f.name + ' …');
+  const form = new FormData();
+  form.append('file', f);
+  const params = new URLSearchParams({ auth_token: token });
+  const sf = localStorage.getItem('sf_key');
+  if (sf) params.set('sf_key', sf);
+  const resp = await fetch('/upload?' + params.toString(), { method: 'POST', body: form });
+  const data = await resp.json();
+  addToolLine(resp.ok ? ('已入库 ' + data.file + '，' + data.chunks + ' 块，可以提问了') : ('入库失败：' + (data.error || resp.status)));
+  $('upload-file').value = '';
+};
+
+loadSessions();
+if (sessionId) openSession(sessionId);
 
 sendBtn.onclick = ask;
 input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ask(); });

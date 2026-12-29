@@ -213,7 +213,7 @@ def extract_pdf_text(path: str) -> str:
     return "\n\n".join(pages)
 
 
-def ingest() -> dict:
+def ingest(collection_name: str = COLLECTION_NAME) -> dict:
     started = time.time()
     if not os.path.isdir(KNOWLEDGE_DIR):
         raise RuntimeError(f"知识库目录不存在：{KNOWLEDGE_DIR}")
@@ -254,6 +254,26 @@ def ingest() -> dict:
     }
     clear_cache()  # 文档变了，旧检索结果作废
     log_event("ingest", summary)
+    return summary
+
+
+def ingest_file(path: str, source: str, collection_name: str = COLLECTION_NAME) -> dict:
+    """单个上传文件入库：切块 -> 向量化 -> upsert 到该用户的 collection。"""
+    text = extract_pdf_text(path) if path.lower().endswith(".pdf") else open(path, encoding="utf-8", errors="ignore").read()
+    chunks = chunk_document(text, source=source)
+    if not chunks:
+        raise ValueError("文件里没有可入库的文本")
+    vectors = embed_texts([c["text"] for c in chunks])
+    collection = get_collection(collection_name)
+    collection.upsert(
+        ids=[c["id"] for c in chunks],
+        embeddings=vectors,
+        documents=[c["text"] for c in chunks],
+        metadatas=[{"source": c["source"], "heading": c["heading"], "chunk_index": c["chunk_index"]} for c in chunks],
+    )
+    clear_cache()
+    summary = {"file": source, "chunks": len(chunks), "collection_count": collection.count()}
+    log_event("ingest_file", summary)
     return summary
 
 

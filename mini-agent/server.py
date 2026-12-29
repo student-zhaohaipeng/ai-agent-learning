@@ -16,11 +16,13 @@ import os
 import queue
 import threading
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import auth
+import rag
+import sessions
 import trace
 from mini_agent import graph
 
@@ -83,6 +85,10 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
         ]
     }
 
+    session_id = request.query_params.get("session_id", "")
+    if user_id and session_id:
+        sessions.add_message(session_id, user_id, "user", question)
+
     q: queue.Queue = queue.Queue()
     cancelled = threading.Event()
 
@@ -101,6 +107,7 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
             _produce()
 
     def _produce():
+        answer_parts = []
         try:
             # 双订阅：messages 给 token，updates 给节点进度
             for mode, chunk in graph.stream(
@@ -115,6 +122,7 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
                     # metadata 里带节点名，lead 的 agent 节点才推
                     content = getattr(msg_chunk, "content", "")
                     if content and metadata.get("langgraph_node") == "agent":
+                        answer_parts.append(str(content))
                         q.put({"type": "token", "content": str(content)})
                 elif mode == "updates":
                     for node_name, update in chunk.items():
@@ -132,6 +140,8 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
                                     "type": "tool_end",
                                     "content": str(m.content)[:200],
                                 })
+            if user_id and session_id and answer_parts:
+                sessions.add_message(session_id, user_id, "assistant", "".join(answer_parts))
             q.put({"type": "done"})
         except Exception as e:
             q.put({"type": "error", "content": str(e)})
@@ -161,6 +171,79 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
             cancelled.set()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+def _user_id(request: Request) -> str:
+    return auth.verify_token(
+        request.query_params.get("auth_token", "")
+        or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    )
+
+
+@app.get("/sessions")
+async def list_sessions(request: Request):
+    uid = _user_id(request)
+    if not uid:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    return {"sessions": sessions.list_sessions(uid)}
+
+
+@app.post("/sessions")
+async def create_session(request: Request):
+    uid = _user_id(request)
+    if not uid:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    return sessions.create_session(uid)
+
+
+@app.get("/sessions/{session_id}/messages")
+async def session_messages(session_id: str, request: Request):
+    uid = _user_id(request)
+    msgs = sessions.get_messages(session_id, uid) if uid else None
+    if msgs is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"messages": msgs}
+
+
+@app.delete("/sessions/{session_id}")
+async def delete_session(session_id: str, request: Request):
+    uid = _user_id(request)
+    if not uid or not sessions.delete_session(session_id, uid):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"ok": True}
+
+
+@app.post("/upload")
+async def upload(request: Request, file: UploadFile = File(...)):
+    """上传文档入库到当前用户的知识库（.md/.txt/.pdf，限 10MB）。"""
+    uid = _user_id(request)
+    if not uid:
+        return JSONResponse({"error": "login required"}, status_code=401)
+    name = os.path.basename(file.filename or "")
+    if not name.lower().endswith((".md", ".txt", ".pdf")):
+        return JSONResponse({"error": "只支持 .md/.txt/.pdf"}, status_code=400)
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        return JSONResponse({"error": "文件超过 10MB"}, status_code=400)
+    upload_dir = os.path.join(BASE_DIR, "uploads", f"user-{uid}")
+    os.makedirs(upload_dir, exist_ok=True)
+    path = os.path.join(upload_dir, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    # 入库要调 embedding，用请求带的用户硅基流动 Key
+    auth.current_user_id.set(uid)
+    auth.current_user_keys.set(
+        {"siliconflow": request.query_params.get("sf_key", "")}
+        if request.query_params.get("sf_key")
+        else {}
+    )
+    try:
+        result = await asyncio.to_thread(
+            rag.ingest_file, path, name, auth.knowledge_collection(uid)
+        )
+    except Exception as e:
+        return JSONResponse({"error": f"入库失败：{e}"}, status_code=400)
+    return {"ok": True, **result}
 
 
 @app.get("/health")
