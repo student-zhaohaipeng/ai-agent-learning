@@ -370,7 +370,56 @@ def _rerank(query: str, candidates: list[dict], top_n: int) -> list[dict] | None
         return None
 
 
+def rewrite_query(query: str) -> str:
+    """Query Rewrite：口语问题改写成检索友好的表达，失败回退原问题。
+
+    例："那个请假要提前几天说来着" -> "年假申请需提前几天提交"
+    用用户自己的模型 Key（BYOK），没 Key 或调用失败就用原问题，不阻断检索。
+    """
+    if os.environ.get("RAG_QUERY_REWRITE", "1") != "1":
+        return query
+    keys = auth.current_user_keys.get()
+    api_key = keys.get("deepseek") or os.environ.get("DEEPSEEK_API_KEY", "")
+    if not api_key:
+        return query
+    try:
+        resp = requests.post(
+            (keys.get("base_url") or "https://api.deepseek.com") + "/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": keys.get("model") or "deepseek-chat",
+                "messages": [
+                    {"role": "system", "content": "把用户问题改写成适合知识库检索的一句话：补全指代、去掉口语、保留关键实体。只输出改写结果。"},
+                    {"role": "user", "content": query},
+                ],
+                "temperature": 0,
+            },
+            timeout=10,
+        )
+        rewritten = resp.json()["choices"][0]["message"]["content"].strip()
+        return rewritten or query
+    except Exception:
+        return query
+
+
 def search(query: str, k: int = 4, collection_name: str = COLLECTION_NAME) -> list[dict]:
+    """入口：原问题 + 改写问题双路检索合并（multi-query），按块去重取高分。"""
+    rewritten = rewrite_query(query)
+    if rewritten == query:
+        return _search_once(query, k, collection_name)
+    merged: dict[str, dict] = {}
+    for q in (query, rewritten):
+        for hit in _search_once(q, k, collection_name):
+            key = hit.get("text", "")[:80]  # _search_once 已删 id，按文本去重
+            old = merged.get(key)
+            if old is None or hit.get("score", 0) > old.get("score", 0):
+                merged[key] = hit
+    hits = sorted(merged.values(), key=lambda h: h.get("score", 0), reverse=True)[:k]
+    log_event("search_rewrite", {"query": query, "rewritten": rewritten, "hits": len(hits)})
+    return hits
+
+
+def _search_once(query: str, k: int = 4, collection_name: str = COLLECTION_NAME) -> list[dict]:
     """混合检索：向量 + BM25 两路粗筛，RRF 融合，reranker 精排，阈值门控。"""
     started = time.time()
     cached = _cache_get(f'{collection_name}:{query}', k)

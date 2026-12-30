@@ -23,6 +23,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import auth
+import guard
+import mailer
 import rag
 import sessions
 import trace
@@ -36,7 +38,7 @@ _rate_hits: dict[str, deque] = defaultdict(deque)
 _rate_lock = threading.Lock()
 
 
-def _rate_limited(key: str, limit: int, window: int) -> bool:
+def _rate_limited(key: str, limit: int, window: int, peek: bool = False) -> bool:
     now = time.time()
     with _rate_lock:
         hits = _rate_hits[key]
@@ -44,7 +46,8 @@ def _rate_limited(key: str, limit: int, window: int) -> bool:
             hits.popleft()
         if len(hits) >= limit:
             return True
-        hits.append(now)
+        if not peek:
+            hits.append(now)
         return False
 
 
@@ -55,7 +58,7 @@ async def rate_limit_middleware(request: Request, call_next):
         limit, window = rule
         uid = auth.verify_token(request.query_params.get("auth_token", ""))
         who = f"user-{uid}" if uid else f"ip-{request.client.host if request.client else '?'}"
-        if _rate_limited(f"{request.url.path}:{who}", limit, window):
+        if _rate_limited(f"{request.url.path}:{who}", limit, window, peek=bool(request.headers.get("x-probe"))):
             return JSONResponse(
                 {"error": "请求太频繁，请稍后再试"}, status_code=429
             )
@@ -71,10 +74,21 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 @app.post("/auth/register")
 async def register(request: Request):
     body = await request.json()
+    if mailer.configured() and not mailer.verify_code(body.get("email", ""), body.get("code", "")):
+        return JSONResponse({"error": "验证码错误或已过期"}, status_code=400)
     try:
-        return auth.register(body.get("username", ""), body.get("password", ""))
+        return auth.register(body.get("username", ""), body.get("password", ""), body.get("email", ""))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/auth/login-by-email")
+async def login_by_email(request: Request):
+    body = await request.json()
+    try:
+        return auth.login_by_email(body.get("email", ""), body.get("password", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=401)
 
 
 @app.post("/auth/login")
@@ -86,15 +100,71 @@ async def login(request: Request):
         return JSONResponse({"error": str(e)}, status_code=401)
 
 
+@app.post("/auth/reset-by-email")
+async def reset_by_email(request: Request):
+    body = await request.json()
+    if mailer.configured() and not mailer.verify_code(body.get("email", ""), body.get("code", "")):
+        return JSONResponse({"error": "验证码错误或已过期"}, status_code=400)
+    try:
+        return auth.reset_password_by_email(body.get("email", ""), body.get("password", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/auth/reset")
+async def reset(request: Request):
+    body = await request.json()
+    try:
+        return auth.reset_password(
+            body.get("username", ""), body.get("recovery_code", ""), body.get("password", "")
+        )
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+def _page(name: str):
+    # 页面不缓存：发新版后用户刷新即生效，避免旧页面顶替（2026-12-30 实测坑）
+    return FileResponse(os.path.join(BASE_DIR, name), headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
-async def index():
-    return FileResponse(os.path.join(BASE_DIR, "index.html"))
+async def root():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/chat")
+
+
+@app.get("/login")
+async def login_page():
+    return _page("login.html")
+
+
+@app.get("/chat")
+async def chat_page():
+    return _page("index.html")
+
+
+@app.post("/auth/send-code")
+async def send_code(request: Request):
+    body = await request.json()
+    email = body.get("email", "").strip()
+    if not email:
+        return JSONResponse({"error": "先填邮箱"}, status_code=400)
+    if not mailer.configured():
+        return {"ok": True, "smtp": False, "msg": "服务器未配 SMTP，跳过验证码"}
+    try:
+        mailer.send_code(email)
+        return {"ok": True, "smtp": True}
+    except Exception as e:
+        return JSONResponse({"error": f"邮件发送失败：{e}"}, status_code=500)
 
 
 def _authorized(request: Request) -> bool:
     """设了 MINI_AGENT_TOKEN 才鉴权；EventSource 不能带请求头，支持 ?token= 传参。"""
     expected = os.environ.get("MINI_AGENT_TOKEN", "")
     if not expected:
+        return True
+    # 已登录用户直接放行，不再叠加接口令牌（两道门冗余，2026-12-30 修）
+    if auth.verify_token(request.query_params.get("auth_token", "")):
         return True
     given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     given = given or request.query_params.get("token", "")
@@ -103,6 +173,11 @@ def _authorized(request: Request) -> bool:
 
 @app.get("/run")
 async def run(request: Request, question: str, thread_id: str = "task-1"):
+    if request.headers.get("x-probe"):
+        # 前端探活：只回状态，不跑 Agent（限流中间件已先判 429）
+        if not _authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse({"ok": True})
     if not _authorized(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     user_id = auth.verify_token(request.query_params.get("auth_token", ""))
@@ -118,6 +193,9 @@ async def run(request: Request, question: str, thread_id: str = "task-1"):
         ]
     }
 
+    injection = guard.detect_injection(question)
+    if injection:
+        rag.log_event("injection_detected", {"patterns": injection})
     session_id = request.query_params.get("session_id", "")
     if user_id and session_id:
         sessions.add_message(session_id, user_id, "user", question)

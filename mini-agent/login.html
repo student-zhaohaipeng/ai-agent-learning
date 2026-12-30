@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · 鹏程</title>
+<style>
+  :root{--paper:#ffffff;--ink:#0d0d0d;--muted:#6e6962;--line:#e8e8e8;--gold:#e8b44a}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--paper);
+    color:var(--ink);min-height:100vh;display:flex;align-items:center;justify-content:center;
+    overflow:hidden;position:relative}
+  /* 漂浮贴片：cosmos 的收藏墙，换成可爱风 CSS 块 */
+  .tile{position:absolute;border-radius:16px;display:flex;align-items:center;justify-content:center;
+    font-size:30px;box-shadow:0 12px 32px rgba(20,15,5,.10);}
+  .tile{left:50%;top:50%;margin-left:calc(var(--w)/-2);margin-top:calc(var(--h)/-2);
+    offset-path:ellipse(var(--orbit) calc(var(--orbit) * .60) at 50% 50%);
+    offset-rotate:0deg;animation:orbit var(--speed) linear infinite}
+  @keyframes orbit{from{offset-distance:0%}to{offset-distance:100%}}
+  .tile{cursor:pointer;transition:box-shadow .25s}
+  .tile:hover{animation-play-state:paused;box-shadow:0 18px 40px rgba(20,15,5,.22);z-index:5}
+  .tile .tip{position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%) translateY(4px);
+    background:rgba(13,13,13,.88);color:#fff;font-size:12.5px;padding:7px 13px;border-radius:9999px;
+    white-space:nowrap;opacity:0;pointer-events:none;transition:.22s}
+  .tile:hover .tip{opacity:1;transform:translateX(-50%) translateY(0)}
+  @media(prefers-reduced-motion:reduce){.tile{animation:none}}
+  .card{position:relative;z-index:2;width:min(400px,92vw);background:rgba(255,255,255,.55);
+    border:1px solid rgba(255,255,255,.7);backdrop-filter:blur(22px) saturate(1.4);
+    -webkit-backdrop-filter:blur(22px) saturate(1.4);
+    border-radius:24px;padding:40px 36px;box-shadow:0 24px 64px rgba(20,15,5,.10)}
+  .logo{text-align:center;font-family:"Songti SC","STSong","SimSun",serif;font-size:44px;font-weight:700;
+    letter-spacing:.14em;line-height:1}
+  .logo .en{display:block;font-family:-apple-system,sans-serif;font-size:10.5px;font-weight:600;
+    letter-spacing:.52em;color:var(--gold);margin-top:9px}
+  .logo em{color:var(--gold);font-style:normal}
+  .sub{color:var(--muted);font-size:13.5px;margin:14px 0 30px;text-align:center}
+  label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:16px}
+  input{width:100%;margin-top:7px;font:inherit;color:var(--ink);background:rgba(255,255,255,.65);
+    border:1px solid rgba(0,0,0,.08);border-radius:9999px;padding:12px 18px;outline:none}
+  input:focus{border-color:var(--ink)}
+  .code-row{display:flex;gap:10px}.code-row input{flex:1}
+  .code-row button{flex:none;margin-top:7px}
+  .actions{display:flex;gap:10px;margin-top:8px}
+  button{font:inherit;cursor:pointer;border-radius:9999px;border:none;padding:13px 22px;font-size:14.5px}
+  .primary{flex:1;background:var(--ink);color:#fff;font-weight:550}
+  .ghost{background:#f2f2f2;color:var(--ink)}
+  .links{display:flex;justify-content:space-between;margin-top:20px;font-size:12.5px}
+  .links a{color:var(--muted);cursor:pointer;text-decoration:none}.links a:hover{color:var(--ink)}
+  #auth-msg{display:block;margin-top:16px;font-size:13px;color:#9a6b14;line-height:1.65;word-break:break-all}
+  #reset-box{display:none;margin-top:6px}#reset-box.show{display:block}
+</style>
+</head>
+<body>
+  <div class="tile" style="--w:64px;--h:50px;--orbit:min(27vw,360px);--speed:36s;width:64px;height:50px;background:linear-gradient(150deg,#f6d488,#e8b44a);animation-delay:-0.0s">🧧<span class="tip">🧧 恭喜发财</span></div>
+  <div class="tile" style="--w:56px;--h:44px;--orbit:min(27vw,360px);--speed:36s;width:56px;height:44px;background:linear-gradient(150deg,#fadbe8,#f2a9c4);animation-delay:-7.2s">🌸<span class="tip">🌸 桃花朵朵开</span></div>
+  <div class="tile" style="--w:60px;--h:46px;--orbit:min(27vw,360px);--speed:36s;width:60px;height:46px;background:linear-gradient(150deg,#bcd3f2,#8fb0e0);animation-delay:-14.4s">✨<span class="tip">✨ 好运连连</span></div>
+  <div class="tile" style="--w:54px;--h:42px;--orbit:min(27vw,360px);--speed:36s;width:54px;height:42px;background:linear-gradient(150deg,#d8efdc,#a8d5b0);animation-delay:-21.6s">🍀<span class="tip">🍀 幸运常伴</span></div>
+  <div class="tile" style="--w:58px;--h:45px;--orbit:min(27vw,360px);--speed:36s;width:58px;height:45px;background:linear-gradient(150deg,#fdf0c0,#f5d76e);animation-delay:-28.8s">⭐<span class="tip">⭐ 星途璀璨</span></div>
+  <div class="tile" style="--w:78px;--h:60px;--orbit:min(35vw,470px);--speed:54s;width:78px;height:60px;background:linear-gradient(150deg,#f3c6c6,#e79a9a);animation-delay:-0.0s">🍑<span class="tip">🍑 健康长寿</span></div>
+  <div class="tile" style="--w:74px;--h:58px;--orbit:min(35vw,470px);--speed:54s;width:74px;height:58px;background:linear-gradient(150deg,#c4e3c8,#93c79b);animation-delay:-9.0s">🌿<span class="tip">🌿 岁月静好</span></div>
+  <div class="tile" style="--w:70px;--h:54px;--orbit:min(35vw,470px);--speed:54s;width:70px;height:54px;background:linear-gradient(150deg,#e6d8f5,#c3a6e8);animation-delay:-18.0s">🪐<span class="tip">🪐 心想事成</span></div>
+  <div class="tile" style="--w:76px;--h:59px;--orbit:min(35vw,470px);--speed:54s;width:76px;height:59px;background:linear-gradient(150deg,#f9e2c0,#f0c184);animation-delay:-27.0s">🐱<span class="tip">🐱 招财猫到</span></div>
+  <div class="tile" style="--w:72px;--h:56px;--orbit:min(35vw,470px);--speed:54s;width:72px;height:56px;background:linear-gradient(150deg,#e8f0f8,#c2d4e8);animation-delay:-36.0s">☁️<span class="tip">☁️ 云开月明</span></div>
+  <div class="tile" style="--w:75px;--h:58px;--orbit:min(35vw,470px);--speed:54s;width:75px;height:58px;background:linear-gradient(150deg,#f6c6c6,#e88a8a);animation-delay:-45.0s">🍓<span class="tip">🍓 甜甜蜜蜜</span></div>
+  <div class="tile" style="--w:88px;--h:68px;--orbit:min(43vw,580px);--speed:76s;width:88px;height:68px;background:linear-gradient(150deg,#f9dcc0,#f0b184);animation-delay:-0.0s">🦊<span class="tip">🦊 机智过人</span></div>
+  <div class="tile" style="--w:84px;--h:65px;--orbit:min(43vw,580px);--speed:76s;width:84px;height:65px;background:linear-gradient(150deg,#f5e6f0,#e0b8d4);animation-delay:-10.9s">🐰<span class="tip">🐰 前途似锦</span></div>
+  <div class="tile" style="--w:80px;--h:62px;--orbit:min(43vw,580px);--speed:76s;width:80px;height:62px;background:linear-gradient(150deg,#d8def5,#a8b4e0);animation-delay:-21.7s">🌙<span class="tip">🌙 夜夜好梦</span></div>
+  <div class="tile" style="--w:86px;--h:66px;--orbit:min(43vw,580px);--speed:76s;width:86px;height:66px;background:linear-gradient(150deg,#fdf6c0,#f5e06e);animation-delay:-32.6s">🍋<span class="tip">🍋 酸甜都是福</span></div>
+  <div class="tile" style="--w:82px;--h:64px;--orbit:min(43vw,580px);--speed:76s;width:82px;height:64px;background:linear-gradient(150deg,#d8e8f5,#a8c8e0);animation-delay:-43.4s">🦋<span class="tip">🦋 破茧成蝶</span></div>
+  <div class="tile" style="--w:85px;--h:66px;--orbit:min(43vw,580px);--speed:76s;width:85px;height:66px;background:linear-gradient(150deg,#e8d8f5,#c0a0e0);animation-delay:-54.3s">🍇<span class="tip">🍇 硕果累累</span></div>
+  <div class="card">
+    <div class="logo">鹏程<span class="en">PENGCHENG</span></div>
+    <div class="sub">手写 harness · 逐字流式</div>
+
+    <div id="view-login">
+      <label>QQ 邮箱<input id="login-email" type="email" placeholder="请输入 QQ 邮箱地址"></label>
+      <label>密码<span class="code-row"><input id="login-password" type="password" placeholder="请输入密码"><button class="ghost eye" type="button" data-eye="login-password">👁</button></span></label>
+      <div class="links" style="margin:2px 0 18px"><span></span><a id="go-forgot">忘记密码？</a></div>
+      <button id="login-btn" class="primary" style="width:100%">登录</button>
+      <div class="links"><span style="color:var(--muted)">还没有账号？</span><a id="go-register">立即注册</a></div>
+    </div>
+
+    <div id="view-register" style="display:none">
+      <label>用户名<input id="reg-username" placeholder="起个名字"></label>
+      <label>QQ 邮箱<input id="reg-email" type="email" placeholder="请输入 QQ 邮箱"></label>
+      <label>验证码
+        <span class="code-row">
+          <input id="reg-code" inputmode="numeric" placeholder="6 位验证码">
+          <button id="reg-send" class="ghost" type="button">发送验证码</button>
+        </span>
+      </label>
+      <label>设置密码<input id="reg-password" type="password" placeholder="至少 6 位"></label>
+      <button id="register-btn" class="primary" style="width:100%">注册并登录</button>
+      <div class="links"><span style="color:var(--muted)">已有账号？</span><a id="back-login-1">去登录</a></div>
+    </div>
+
+    <div id="view-forgot" style="display:none">
+      <div style="text-align:center;font-size:19px;font-weight:600;margin-bottom:8px">重置登录密码</div>
+      <div style="text-align:center;color:var(--muted);font-size:13px;margin-bottom:24px">
+        请输入你注册的 QQ 邮箱用于接收验证码，我们将为你重置密码。</div>
+      <div id="fg-step1">
+        <label>QQ 邮箱<input id="fg-email" type="email" placeholder="请输入 QQ 邮箱"></label>
+        <label>验证码
+          <span class="code-row">
+            <input id="fg-code" inputmode="numeric" placeholder="请输入验证码">
+            <button id="fg-send" class="ghost" type="button">发送验证码</button>
+          </span>
+        </label>
+        <button id="fg-next" class="primary" style="width:100%">下一步</button>
+      </div>
+      <div id="fg-step2" style="display:none">
+        <label>新密码<span class="code-row"><input id="fg-password" type="password" placeholder="至少 6 位"><button class="ghost eye" type="button" data-eye="fg-password">👁</button></span></label>
+        <button id="reset-btn" class="primary" style="width:100%">确认重置</button>
+      </div>
+      <div class="links"><span></span><a id="back-login-2">返回登录</a></div>
+    </div>
+
+    <span id="auth-msg"></span>
+    <div class="links" style="margin-top:10px"><span></span><span style="color:var(--muted)">🧧 元宝陪你发财</span></div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const msg = t => $('auth-msg').textContent = t;
+if (localStorage.getItem('auth_token')) location.href = '/chat';
+
+function show(view) {
+  for (const v of ['login','register','forgot'])
+    $('view-' + v).style.display = v === view ? 'block' : 'none';
+  msg('');
+}
+$('go-register').onclick = () => show('register');
+$('go-forgot').onclick = () => show('forgot');
+$('back-login-1').onclick = () => show('login');
+$('back-login-2').onclick = () => show('login');
+
+function qqEmail(v) { return /^[1-9]\d{4,10}@qq\.com$/i.test(v.trim()); }
+
+async function sendCode(emailId, btn) {
+  const email = $(emailId).value.trim();
+  if (!qqEmail(email)) return msg('只支持 QQ 邮箱，格式如 123456@qq.com');
+  btn.disabled = true;
+  const resp = await fetch('/auth/send-code', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({email})});
+  const data = await resp.json();
+  msg(resp.ok ? (data.smtp ? '验证码已发到邮箱，5 分钟内有效' : '服务器未配 SMTP，验证码可留空')
+              : (data.error || '发送失败'));
+  let n = 60; btn.textContent = n + 's 后重发';
+  const timer = setInterval(() => {
+    if (--n <= 0) { clearInterval(timer); btn.disabled = false; btn.textContent = '发送验证码'; }
+    else btn.textContent = n + 's 后重发';
+  }, 1000);
+}
+$('reg-send').onclick = e => sendCode('reg-email', e.target);
+$('fg-send').onclick = e => sendCode('fg-email', e.target);
+
+$('login-btn').onclick = async () => {
+  const email = $('login-email').value.trim();
+  if (!qqEmail(email)) return msg('只支持 QQ 邮箱登录');
+  const resp = await fetch('/auth/login-by-email', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({email, password:$('login-password').value})});
+  const data = await resp.json();
+  if (!resp.ok) return msg(data.error || '登录失败');
+  localStorage.setItem('auth_token', data.token);
+  localStorage.setItem('username', data.username);
+  location.href = '/chat';
+};
+
+$('register-btn').onclick = async () => {
+  const email = $('reg-email').value.trim();
+  if (!qqEmail(email)) return msg('只支持 QQ 邮箱注册');
+  const resp = await fetch('/auth/register', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({username:$('reg-username').value, email,
+      code:$('reg-code').value, password:$('reg-password').value})});
+  const data = await resp.json();
+  if (!resp.ok) return msg(data.error || '注册失败');
+  localStorage.setItem('auth_token', data.token);
+  localStorage.setItem('username', data.username);
+  location.href = '/chat';
+};
+
+document.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => {
+  const i = $(b.dataset.eye); i.type = i.type === 'password' ? 'text' : 'password';
+});
+$('fg-next').onclick = () => {
+  if (!qqEmail($('fg-email').value)) return msg('只支持 QQ 邮箱');
+  if (!$('fg-code').value.trim()) return msg('先填验证码');
+  $('fg-step1').style.display = 'none';
+  $('fg-step2').style.display = 'block';
+  msg('');
+};
+$('reset-btn').onclick = async () => {
+  const email = $('fg-email').value.trim();
+  if (!qqEmail(email)) return msg('只支持 QQ 邮箱');
+  const resp = await fetch('/auth/reset-by-email', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({email, code:$('fg-code').value, password:$('fg-password').value})});
+  const data = await resp.json();
+  if (!resp.ok) return msg(data.error || '重置失败');
+  show('login'); $('fg-step1').style.display='block'; $('fg-step2').style.display='none'; msg('密码已重置，用新密码登录');
+};
+</script>
+</body>
+</html>

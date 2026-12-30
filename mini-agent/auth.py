@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -50,10 +51,13 @@ def _hash_password(password: str, salt: str) -> str:
     ).hex()
 
 
-def register(username: str, password: str) -> dict:
+def register(username: str, password: str, email: str = "") -> dict:
     username = username.strip()
     if len(username) < 2 or len(password) < 6:
         raise ValueError("用户名至少 2 位，密码至少 6 位")
+    email = email.strip()
+    if not re.match(r"^[1-9]\d{4,10}@qq\.com$", email, re.I):
+        raise ValueError("只支持 QQ 邮箱注册")
     salt = secrets.token_hex(16)
     stored = f"{salt}${_hash_password(password, salt)}"
     conn = _conn()
@@ -68,7 +72,16 @@ def register(username: str, password: str) -> dict:
         raise ValueError("用户名已被注册")
     finally:
         conn.close()
-    return {"user_id": user_id, "username": username, "token": make_token(user_id)}
+    recovery = secrets.token_hex(8)
+    conn = _conn()
+    conn.execute("CREATE TABLE IF NOT EXISTS recovery (user_id TEXT PRIMARY KEY, code_hash TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS user_email (user_id TEXT PRIMARY KEY, email TEXT)")
+    conn.execute("INSERT OR REPLACE INTO user_email VALUES (?, ?)", (user_id, email))
+    conn.execute("INSERT OR REPLACE INTO recovery VALUES (?, ?)",
+                 (user_id, hashlib.sha256(recovery.encode()).hexdigest()))
+    conn.commit(); conn.close()
+    return {"user_id": user_id, "username": username, "token": make_token(user_id),
+            "recovery_code": recovery}
 
 
 def login(username: str, password: str) -> dict:
@@ -123,3 +136,55 @@ current_user_keys: contextvars.ContextVar[dict] = contextvars.ContextVar(
 def user_key(name: str, env_name: str) -> str:
     """优先用用户自带 Key，没有则回退服务器环境变量。"""
     return current_user_keys.get().get(name) or os.environ.get(env_name, "")
+
+
+def reset_password(username: str, recovery_code: str, new_password: str) -> dict:
+    """凭注册时的一次性恢复码重置密码，码用后失效并换新码。"""
+    if len(new_password) < 6:
+        raise ValueError("密码至少 6 位")
+    conn = _conn()
+    row = conn.execute("SELECT id FROM users WHERE username = ?", (username.strip(),)).fetchone()
+    if not row:
+        conn.close(); raise ValueError("用户名或恢复码错误")
+    user_id = str(row[0])
+    conn.execute("CREATE TABLE IF NOT EXISTS recovery (user_id TEXT PRIMARY KEY, code_hash TEXT)")
+    rec = conn.execute("SELECT code_hash FROM recovery WHERE user_id = ?", (user_id,)).fetchone()
+    if not rec or not hmac.compare_digest(
+        hashlib.sha256(recovery_code.strip().encode()).hexdigest(), rec[0]
+    ):
+        conn.close(); raise ValueError("用户名或恢复码错误")
+    salt = secrets.token_hex(16)
+    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                 (f"{salt}${_hash_password(new_password, salt)}", user_id))
+    new_recovery = secrets.token_hex(8)
+    conn.execute("UPDATE recovery SET code_hash = ? WHERE user_id = ?",
+                 (hashlib.sha256(new_recovery.encode()).hexdigest(), user_id))
+    conn.commit(); conn.close()
+    return {"ok": True, "recovery_code": new_recovery}
+
+
+def reset_password_by_email(email: str, new_password: str) -> dict:
+    """邮箱验证码验证通过后调用（验证码校验在 server 层）。"""
+    if len(new_password) < 6:
+        raise ValueError("密码至少 6 位")
+    conn = _conn()
+    conn.execute("CREATE TABLE IF NOT EXISTS user_email (user_id TEXT PRIMARY KEY, email TEXT)")
+    row = conn.execute("SELECT user_id FROM user_email WHERE email = ?", (email.strip(),)).fetchone()
+    if not row:
+        conn.close(); raise ValueError("该邮箱未注册")
+    salt = secrets.token_hex(16)
+    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                 (f"{salt}${_hash_password(new_password, salt)}", row[0]))
+    conn.commit(); conn.close()
+    return {"ok": True}
+
+
+def login_by_email(email: str, password: str) -> dict:
+    conn = _conn()
+    conn.execute("CREATE TABLE IF NOT EXISTS user_email (user_id TEXT PRIMARY KEY, email TEXT)")
+    row = conn.execute("SELECT user_id FROM user_email WHERE email = ?", (email.strip(),)).fetchone()
+    if not row:
+        conn.close(); raise ValueError("该邮箱未注册")
+    user = conn.execute("SELECT username FROM users WHERE id = ?", (row[0],)).fetchone()
+    conn.close()
+    return login(user[0], password)

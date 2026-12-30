@@ -1,0 +1,42 @@
+# K8s 部署清单：多副本 + 健康检查 + 资源限额
+# 与 docker-compose 的区别：Compose 是单机编排，K8s 是集群编排（多机、自动扩缩、滚动更新）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mini-agent
+spec:
+  replicas: 2            # 多副本扛并发；状态在 PostgreSQL/Redis 共享层
+  selector:
+    matchLabels: { app: mini-agent }
+  template:
+    metadata:
+      labels: { app: mini-agent }
+    spec:
+      containers:
+        - name: app
+          image: mini-agent:latest
+          ports: [{ containerPort: 8001 }]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: mini-agent-secrets, key: database-url } }
+            - name: MINI_AGENT_SECRET
+              valueFrom: { secretKeyRef: { name: mini-agent-secrets, key: secret } }
+            - name: MINI_AGENT_REQUIRE_LOGIN
+              value: "1"
+          readinessProbe:
+            httpGet: { path: /health, port: 8001 }
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8001 }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: "250m", memory: "512Mi" }
+            limits: { cpu: "1", memory: "1Gi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mini-agent
+spec:
+  selector: { app: mini-agent }
+  ports: [{ port: 80, targetPort: 8001 }]

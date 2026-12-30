@@ -32,6 +32,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 import auth
+import guard
 import trace
 
 
@@ -60,9 +61,9 @@ import requests
 
 
 @tool
-def web_search(query: str) -> str:
-    """搜索网络获取最新信息。需要查资料时调用。"""
-    print(f"  [工具] web_search 被调用，关键词：{query}")
+def web_search(query: str, days: int = 0) -> str:
+    """搜索网络获取最新信息。问题带时间范围时传 days：最近一周=7、今天=1、最近一个月=30；无时间要求不传或传 0。"""
+    print(f"  [工具] web_search 被调用，关键词：{query}，days={days}")
     api_key = auth.user_key("tavily", "TAVILY_API_KEY")
     if not api_key:
         return "搜索失败：没有 Tavily Key（请在设置页填自己的 Key）"
@@ -73,6 +74,8 @@ def web_search(query: str) -> str:
             "query": query,
             "max_results": 5,
             "search_depth": "basic",
+            # 时效过滤：带时间范围的问题只捞新结果（2026-12-30 修）
+            **({"days": days, "topic": "news"} if days and days > 0 else {}),
         },
         timeout=30,
     )
@@ -80,7 +83,8 @@ def web_search(query: str) -> str:
     data = resp.json()
     lines = []
     for i, r in enumerate(data.get("results", []), 1):
-        lines.append(f"[{i}] {r['title']}\n{r['url']}\n{r['content'][:500]}")
+        date = r.get("published_date", "")
+        lines.append(f"[{i}] {r['title']}" + (f"（{date}）" if date else "") + f"\n{r['url']}\n{r['content'][:500]}")
     return "\n\n".join(lines) if lines else "没有搜到结果"
 
 
@@ -91,7 +95,7 @@ def search_knowledge(query: str) -> str:
     import rag  # 延迟导入：没建知识库时不影响其他工具
 
     collection = auth.knowledge_collection(auth.current_user_id.get())
-    return rag.format_hits(rag.search(query, k=4, collection_name=collection))
+    return guard.wrap_untrusted(rag.format_hits(rag.search(query, k=4, collection_name=collection)), "knowledge_base")
 
 
 @tool
@@ -126,8 +130,16 @@ def build_agent_graph(tools, label, checkpointer=None):
 
     def agent_node(state: State) -> dict:
         print(f"[节点 agent:{label}] 调用模型...")
+        messages = state["messages"]
+        # 上下文压缩：超过 24 条时保留系统提示 + 最近 20 条，中间折叠
+        # 长会话不压缩会爆上下文窗口且 token 费线性涨；生产版用模型做摘要
+        if len(messages) > 24:
+            head = [m for m in messages[:2] if m.type == "system"]
+            folded = len(messages) - len(head) - 20
+            from langchain_core.messages import SystemMessage as _SM
+            messages = head + [_SM(content=f"（此前 {folded} 条对话已折叠，关键结论以最近对话为准）")] + messages[-20:]
         with trace.span("model", label) as record:
-            response = make_model(tools).invoke(state["messages"])
+            response = make_model(tools).invoke(messages)
             usage = getattr(response, "usage_metadata", None) or {}
             record["tokens"] = usage.get("total_tokens", 0)
             record["tool_calls"] = [c["name"] for c in (response.tool_calls or [])]

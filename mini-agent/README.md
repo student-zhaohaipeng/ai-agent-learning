@@ -1,90 +1,73 @@
 # mini-agent
 
-一个手写的最小 Agent harness：拆解 DeerFlow 后，用 LangGraph 仿写的调研 Agent。
-能拆任务、派子 Agent、真实搜索、汇总写报告、断点续聊、SSE 流式推送。
+手写 harness 的企业级 AI Agent：工具循环、子 Agent 委派、RAG 知识库、评测与可观测、用户系统与 BYOK，已公网部署。
+
+**在线演示**：https://mini-agent-web.go.altare.global （注册后填入自己的模型 API Key 即可使用，Key 只存浏览器本地，服务器用完即弃）
 
 ## 架构
 
 ```
-用户问题
-   │
-   ▼
-lead Agent（工具：web_search / task / write_report）
-   │  task 委派（独立上下文，只回摘要）
-   ├──▶ 子 Agent A（工具：web_search）
-   ├──▶ 子 Agent B（工具：web_search）
-   └──▶ 子 Agent C（工具：web_search）
-   │  汇总摘要
-   ▼
-write_report → outputs/*.md
+浏览器 (index.html, SSE 逐字流式)
+   │  EventSource 分型事件 token/tool_start/tool_end/done/error
+FastAPI (server.py)
+   ├─ 用户系统 auth.py（pbkdf2 哈希 + HMAC 令牌，强制登录）
+   ├─ 会话/历史 sessions.py（按用户隔离，checkpoint 管模型上下文、sessions 管聊天记录）
+   ├─ 限流（滑动窗口，按用户/IP；多副本时换 Redis）
+   └─ Agent 图 mini_agent.py（LangGraph 手写 harness）
+        ├─ lead Agent：工具循环 + 条件路由
+        ├─ 子 Agent 委派 task 工具（上下文隔离、只回摘要、并行执行）
+        ├─ web_search（Tavily）/ write_report（落盘报告）
+        └─ search_knowledge → rag.py
+             结构感知切块 → bge-m3 向量化 → ChromaDB
+             向量+BM25 混合检索 → RRF 融合 → bge-reranker 重排
+             相似度阈值门控（查不到就说没有，不编造）+ 检索缓存
+可观测 trace.py：每次运行一条 trace，模型/工具 span 记耗时/token/成败
 ```
 
-每个 Agent 都是同一张图：`agent 节点 → 条件路由 → tools 节点 → 回到 agent`，
-循环直到模型直接回复。lead 和子 Agent 的区别只在工具列表：
-子 Agent 没有 task 工具，不能再派下级（防套娃）。
+## 功能
 
-## 与 DeerFlow 的对照
+- **Agent**：工具调用循环、子 Agent 并行委派、checkpoint 断点续聊（本地 SQLite，部署切 PostgreSQL）、token 级逐字流式、停止按钮真取消
+- **RAG**：PDF/Markdown/TXT 上传入库（按用户隔离）、文档列表与删除、混合检索+重排+阈值门控、来源标注
+- **用户与 BYOK**：注册登录、会话历史、多模型服务商（DeepSeek/OpenAI/硅基流动/Moonshot/任意 OpenAI 兼容接口），用户用自己的 Key 和额度，服务器不保存
+- **工程化**：Agent 评测集与 RAG 评测集、trace 可观测、结构化日志、滑动窗口限流、Docker Compose 一键部署（app + PostgreSQL）
 
-| DeerFlow | mini-agent | 说明 |
+## 评测结果（本地实测）
+
+RAG 评测集 12 题（10 可答 + 2 不可答）：
+
+| 指标 | 基线（纯向量） | 升级后（混合检索+重排+阈值） |
 |---|---|---|
-| make_lead_agent 现拼 | build_agent_graph(tools, label) | 组装函数共用，工具列表不同 |
-| 工具三来源（内置/配置/MCP） | web_search / task / write_report | 工具签名统一，可插拔 |
-| SubagentExecutor | task 工具内跑子图 | 派子 Agent 本质是一次工具调用 |
-| checkpoint 存数据库 | SqliteSaver 存本地文件 | 上线换 PostgresSaver，代码改几行 |
-| Gateway + StreamBridge + SSE | FastAPI + 队列线程 + SSE | 生产者/消费者解耦，事件带 id、心跳 |
-| 中间件链 | 无 | 企业级阶段补 |
-| 沙箱执行 | 无（write_report 路径防护） | 企业级阶段补 |
-| 长期记忆 | 无 | 企业级阶段补 |
+| Recall@4 / Hit@1 / MRR | 1.0 | 1.0 |
+| Precision@4 | 0.95 | 1.0 |
+| 回答准确率 / 忠实度 | 1.0 / 1.0 | 1.0 / 1.0 |
+| 幻觉率 | 0 | 0 |
+| 不可答正确率 | 1.0 | 1.0 |
+| 平均检索耗时 | 1.61s | 0.57s（缓存命中后毫秒级） |
 
-## 运行
+Agent 评测集 10 题（知识库/联网/直接回答/委派/写报告/混合）：任务成功率 1.0，工具准确率 0.9 → 提示词修复后误调用例复跑通过。评测集是回归基线，不是能力证明。
 
-```bash
-pip install langgraph langchain-openai langgraph-checkpoint-sqlite requests fastapi uvicorn
-```
-
-在同目录建 `.env`（不要提交到 Git）：
-
-```
-DEEPSEEK_API_KEY=你的key
-TAVILY_API_KEY=你的key
-```
-
-命令行跑一次调研（第二个参数是 thread_id，同一 thread 可断点续聊）：
+## 快速开始
 
 ```bash
-python mini_agent.py "调研一下 2026 年 AI Agent 框架的最新进展" task-4
-```
-
-起 SSE 服务：
-
-```bash
+pip install -r requirements.txt
+cp .env.example .env   # 填入自己的 Key
 uvicorn server:app --port 8001
-curl.exe -N -G "http://localhost:8001/run" --data-urlencode "question=调研一下LangGraph" --data-urlencode "thread_id=task-3"
+# 打开 http://localhost:8001
 ```
 
-## RAG 知识库（企业级第 2 步）
-
-标准链路：`knowledge/` 文档（md/txt/pdf，PDF 按页标出处）-> 切块（500 字/重叠 80）
--> 硅基流动 BAAI/bge-m3 向量化（1024 维）-> ChromaDB 向量库（`vector_db/`，余弦相似度）
--> 混合检索（向量 + BM25 关键词，RRF 融合）-> bge-reranker-v2-m3 精排
--> 相似度阈值门控（最高分 < 0.55 判定知识库没有，`RAG_SCORE_THRESHOLD` 可调）
--> `search_knowledge` 工具检索，回答带来源文件。
+Docker 部署：
 
 ```bash
-pip install chromadb
-# .env 里加一行：SILICONFLOW_API_KEY=你的key
-python rag.py ingest             # 建/更新知识库（upsert，不重复入库）
-python rag.py search "怎么请假"   # 试检索
-python eval_rag.py               # 评测检索：Recall@k / Precision@k / MRR / Hit@1
-python eval_rag.py --with-answer # 全评测：+ 准确率 / 忠实度 / 幻觉率 / 不可答正确率
+docker compose up -d   # app + PostgreSQL，checkpoint 自动切 PG
 ```
 
-评测集在 `eval_dataset.json`（12 题，含 2 题文档里没有的，测它会不会编造）。
-日志在 `logs/`：ingest/search 明细 JSONL + 评测汇总 JSON。日志不记 Key。
+## 技术栈
 
-## 已知差距（企业级阶段补）
+Python · LangGraph · FastAPI · ChromaDB · bge-m3 / bge-reranker（硅基流动）· Tavily · SQLite/PostgreSQL · 原生 JS + SSE
 
-- 子 Agent 串行执行，DeerFlow 是并行的（tools 节点需线程池改造）
-- SSE 是节点级事件，正文逐字输出需 token 级 stream_mode="messages"
-- 无中间件链、沙箱、长期记忆、评测与可观测
-- checkpoint 本地 SQLite，上线换 PostgreSQL/MySQL
+## 设计取舍
+
+- **手写 harness 而非套框架模板**：工具循环、委派、流式、评测都自己实现，理解每一层在干什么
+- **BYOK 而非平台付费**：用户自带 Key，成本与合规边界清晰，服务器零 Key 存储
+- **单机内存限流/缓存**：当前规模够用，多副本时换 Redis，接口不变
+- **查不到就说没有**：相似度阈值门控 + 提示词约束，宁可拒答不编造
